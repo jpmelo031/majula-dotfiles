@@ -13,6 +13,7 @@ A warm, dark Hyprland desktop for Arch Linux inspired by Majula from Dark Souls 
 | Part | Files |
 |---|---|
 | Hyprland look, autostart and keybinds | `home/.config/hypr/majula.lua` |
+| Second monitor: layout, brightness that follows the laptop, matched colors | `home/.config/hypr/majula.lua`, `scripts/screens`, `screens.conf` |
 | Wallpaper, lock screen and idle | `home/.config/hypr/hyprpaper.conf`, `hyprlock.conf`, `hypridle.conf` |
 | Bar, launcher and notifications | `home/.config/waybar/`, `rofi/`, `swaync/` |
 | Bonfire menu (Dark Souls II style launcher) | `home/.config/hypr/scripts/bonfire`, `home/.config/rofi/bonfire.rasi` |
@@ -27,7 +28,7 @@ A warm, dark Hyprland desktop for Arch Linux inspired by Majula from Dark Souls 
 | Login screen (SDDM), boot screen, Limine and system settings | `system/` |
 | Windows side of the dual boot: same look, performance and cleanup | `windows/` |
 
-The setup targets one notebook (Samsung 300E5M, 1366x768, Hyprland 0.56 with the Lua config under UWSM, SDDM, ABNT2 keyboard), so sizes are tuned for that screen.
+The setup targets one notebook (Samsung 300E5M, 1366x768, Hyprland 0.57 with the Lua config under UWSM, SDDM, ABNT2 keyboard), so sizes are tuned for that screen, plus an LG W1943 monitor (also 1366x768) on its left.
 
 ## Install
 
@@ -75,8 +76,8 @@ The setup targets one notebook (Samsung 300E5M, 1366x768, Hyprland 0.56 with the
 | `Super + Escape` | Burn: lock, log out, suspend, reboot, shut down |
 | `Super + Shift + V` | Item box: clipboard history |
 | `Super + Shift + R` | Open or close the rice showcase |
-| `Print` / `Shift + Print` | Screenshot of an area or the whole screen (saved and copied) |
-| `Super + 1..0` or `Super + keypad 1..0` | Switch workspace (add `Shift` to move the window) |
+| `Print` / `Shift + Print` | Screenshot of an area or of the screen in focus (saved and copied) |
+| `Super + 1..0` or `Super + keypad 1..0` | Switch workspace (add `Shift` to move the window): 1-5 on the notebook, 6-10 on the monitor |
 | `Shift + keypad 1..0` | `! @ # $ % ¨ & * ( )`, like the number row |
 | `AltGr + F1` / `AltGr + F4` | Send `F2` / `F5` |
 
@@ -84,7 +85,15 @@ The last three rows exist because the notebook's `5`, `6`, `F2` and `F5` keys ar
 
 ## Rice
 
-`rice` (or `Super + Shift + R`) opens fastfetch, btop, cava, tty-clock and cbonsai as neat panels on an empty workspace. Run it again to close them. Each panel also runs alone: `rice fetch`, `rice top`, `rice cava`, `rice clock` and `rice bonsai`. `pipes.sh` and `cmatrix` are installed too.
+`rice` (or `Super + Shift + R`) opens fastfetch, btop, cava, tty-clock and cbonsai as neat panels on an empty workspace of the screen in focus. Run it again to close them. Each panel also runs alone: `rice fetch`, `rice top`, `rice cava`, `rice clock` and `rice bonsai`. `pipes.sh` and `cmatrix` are installed too.
+
+## Second monitor
+
+The LG W1943 sits to the left of the notebook and runs at its panel's own 1366x768 (its EDID asks for 1360x768, which it would stretch), so both screens line up pixel for pixel and the bonfire menu fits either one. Workspaces 1-5 live on the notebook and 6-10 on the monitor, as numbered in each bar. Without the monitor, the notebook goes back to being the only screen on its own.
+
+**Brightness.** The monitor is plugged in through an HDMI-to-VGA adapter, which does not carry DDC/CI, so its own brightness cannot be set from the computer. `scripts/screens` (started with Hyprland) dims it with a gamma ramp instead, following the notebook's backlight: the brightness keys, scrolling on the bar's brightness and hypridle's dimming move both screens. The ramp only darkens, and only the monitor's own backlight makes its black darker, so its menu was set once (brightness 60, contrast 100) to match the notebook at 70%; `follow = 70` in `screens.conf` says so. Above 70% the monitor stays at its full.
+
+**Colors.** Both screens use `cm = "edid"`: Hyprland converts colors for each panel's primaries (read from its EDID), so the theme looks the same on both; only very saturated colors (pure red, green, blue) stay stronger on the monitor, since the notebook's panel cannot show them. White balance is set per screen in `screens.conf` (`white = 0.88 0.92 1` takes the monitor's yellow out). To compare the two, `screens test` puts the same test card on every screen; after editing `screens.conf`, run `screens reload`.
 
 ## Bluetooth
 

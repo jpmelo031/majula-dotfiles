@@ -30,13 +30,28 @@ fi
 
 # Usable area of the focused monitor, matching the tiled windows
 # (gaps_out 8 + border 2 around, 12 px between panels, waybar reserved on top).
-read -r left top width height < <(hyprctl monitors -j | python3 -c '
+# Window positions are relative to the monitor, so its place in the layout does not matter.
+# Also picks an empty workspace that lives on this monitor (see the workspace rules in majula.lua).
+read -r left top width height workspace < <(
+  { hyprctl monitors -j; hyprctl workspaces -j; hyprctl workspacerules -j; } | python3 -c '
 import json, sys
-m = next(m for m in json.load(sys.stdin) if m["focused"])
+text, parts, pos = sys.stdin.read(), [], 0
+while len(parts) < 3:
+    value, pos = json.JSONDecoder().raw_decode(text, pos)
+    parts.append(value)
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+monitors, workspaces, rules = parts
+m = next(m for m in monitors if m["focused"])
 l, t, r, b = m["reserved"]
 w, h = round(m["width"] / m["scale"]), round(m["height"] / m["scale"])
 edge = 10
-print(m["x"] + l + edge, m["y"] + t + edge, w - l - r - 2 * edge, h - t - b - 2 * edge)')
+busy = {ws["id"] for ws in workspaces if ws["windows"]}
+bound = {rule["workspaceString"]: rule.get("monitor") for rule in rules}
+names = {mon["name"] for mon in monitors}
+here = lambda i: bound.get(str(i)) in (m["name"], None) or bound.get(str(i)) not in names
+ws = next(i for i in range(1, 100) if i not in busy and here(i))
+print(l + edge, t + edge, w - l - r - 2 * edge, h - t - b - 2 * edge, ws)')
 gap=12
 
 # Left column: fetch over cava. Right column: btop over clock + bonsai.
@@ -45,8 +60,7 @@ fh=$(( (height - gap) * 57 / 100 )); ch=$(( height - gap - fh ))
 th=$(( (height - gap) * 60 / 100 )); bh=$(( height - gap - th ))
 cw=$(( (rw - gap) / 2 ));            bw=$(( rw - gap - cw ))
 
-hyprctl dispatch 'hl.dsp.focus({ workspace = "empty" })' >/dev/null
-workspace=$(hyprctl activeworkspace | awk 'NR == 1 { print $3 }')
+hyprctl dispatch "hl.dsp.focus({ workspace = \"$workspace\" })" >/dev/null
 
 open() { # name x y w h  (only the fetch panel takes focus, so you can type in its shell)
   local focus=false; [[ $1 == fetch ]] && focus=true

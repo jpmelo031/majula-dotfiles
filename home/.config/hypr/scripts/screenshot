@@ -11,8 +11,9 @@ case "${1:-area}" in
     region=$(slurp -b 0E111488 -c E0783Eff -s D1A35C1a -w 2) || exit 0
     grim -g "$region" "$file"
     ;;
-  full)
-    grim "$file"
+  full)   # the screen in focus (with two screens, a shot of both is rarely what you want)
+    output=$(hyprctl monitors -j | python3 -c 'import json, sys; print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))')
+    grim -o "$output" "$file"
     ;;
   *)
     echo "usage: ${0##*/} [area|full]" >&2

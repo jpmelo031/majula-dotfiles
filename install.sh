@@ -51,6 +51,7 @@ done < <(find . -type f -print0)
 
 mkdir -p "$HOME/.local/bin"
 ln -sf "$HOME/.config/hypr/scripts/rice" "$HOME/.local/bin/rice"
+ln -sf "$HOME/.config/hypr/scripts/screens" "$HOME/.local/bin/screens"
 
 echo "==> Dark Souls II art"
 if [[ -d $ds2 ]]; then

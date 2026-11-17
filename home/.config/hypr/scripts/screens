@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Screens: the monitor's brightness follows the laptop's, and each screen gets its white balance.
+
+The LG on the left is plugged in through an HDMI-to-VGA adapter, which does not carry DDC/CI, so
+its own brightness cannot be set from the computer. Instead this keeps a gamma ramp on it (the
+wlr-gamma-control protocol that night-light apps use), scaled to match the laptop backlight:
+change the laptop's brightness (keys, Waybar, hypridle's dimming) and the monitor follows.
+
+  screens          keep running; started by majula.lua (a new one replaces the old one)
+  screens reload   re-read ~/.config/hypr/screens.conf in the running one
+  screens status   show the level and each screen's settings
+  screens test     a test card on every screen, to compare their colors ("test top": top half)
+
+The ramp can only darken, and only the monitor's own backlight makes its black darker. So, once:
+with the laptop at the brightness you use most (say 60% in Waybar) and `follow = 60` for the
+monitor, lower the monitor's own brightness with its buttons until both screens look alike.
+From then on they go down together; above 60% the monitor stays at its full.
+"""
+import array
+import configparser
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+from pathlib import Path
+
+CONFIG = Path.home() / ".config/hypr/screens.conf"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+PIDFILE = RUNTIME / "majula-screens.pid"
+INTERNAL = ("eDP", "LVDS", "DSI")   # laptop panels: they have a real backlight
+LOWEST = 0.05                       # never take a following screen below this
+
+
+# ---------- settings ----------
+
+def settings():
+    """{output name: (white gains (r, g, b), follow)}; unlisted outputs get defaults.
+    follow: the laptop backlight (0-1) at which the screen is at its full brightness, or None."""
+    cp = configparser.ConfigParser()
+    try:
+        cp.read(CONFIG, encoding="utf-8")
+    except configparser.Error as err:
+        print(f"screens: {CONFIG}: {err}", file=sys.stderr)
+    out = {}
+    for name in cp.sections():
+        sec = cp[name]
+        try:
+            white = tuple(float(v) for v in sec.get("white", "1 1 1").split())
+            if len(white) != 3:
+                raise ValueError("white needs three numbers")
+            follow = parse_follow(sec.get("follow", "no" if name.startswith(INTERNAL) else "yes"))
+        except ValueError as err:
+            print(f"screens: [{name}]: {err}", file=sys.stderr)
+            continue
+        out[name] = (tuple(min(max(v, 0.0), 1.0) for v in white), follow)
+    return out
+
+
+def parse_follow(text):
+    text = text.strip().lower().rstrip("%").strip()
+    if text in ("no", "false", "off"):
+        return None
+    if text in ("yes", "true", "on"):
+        return 1.0
+    value = float(text) / 100
+    if not 0 < value <= 1:
+        raise ValueError("follow takes yes, no or a brightness from 1 to 100")
+    return value
+
+
+def setting(conf, name):
+    return conf.get(name, ((1.0, 1.0, 1.0), None if name.startswith(INTERNAL) else 1.0))
+
+
+# ---------- laptop backlight ----------
+
+def backlight():
+    """The backlight brightnessctl would pick (raw first), or None."""
+    base = Path("/sys/class/backlight")
+    devs = sorted(base.iterdir()) if base.is_dir() else []
+    order = {"raw": 0, "platform": 1, "firmware": 2}
+    devs.sort(key=lambda d: order.get((d / "type").read_text().strip(), 3))
+    return devs[0] if devs else None
+
+
+def level_of(dev, current=None):
+    """Laptop backlight from 0 to 1, as Waybar shows it."""
+    if dev is None:
+        return 1.0
+    top = int((dev / "max_brightness").read_text())
+    cur = int((dev / "actual_brightness").read_text()) if current is None else current
+    return min(1.0, cur / top) if top > 0 else 1.0
+
+
+def scale(level, follow):
+    """Gamma-ramp scale for a following screen: the backlight's change in light output, on a
+    gamma 2.2 screen, counted from the level where that screen is at full (follow)."""
+    if follow is None:
+        return 1.0
+    return max(LOWEST, min(1.0, level / follow) ** (1 / 2.2))
+
+
+# ---------- a tiny Wayland client: just wl_output and zwlr_gamma_control ----------
+
+def wl_string(s):
+    b = s.encode() + b"\0"
+    return struct.pack("=I", len(b)) + b + b"\0" * (-len(b) % 4)
+
+
+def read_string(data, off):
+    (n,) = struct.unpack_from("=I", data, off)
+    return data[off + 4:off + 4 + n - 1].decode(errors="replace"), off + 4 + n + (-n % 4)
+
+
+class Wayland:
+    def __init__(self):
+        display = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+        path = display if display.startswith("/") else str(RUNTIME / display)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+        self.sock.connect(path)
+        self.handlers = {1: self.on_display}
+        self.next = 2
+        self.buf = b""
+
+    def new(self, handler):
+        oid, self.next = self.next, self.next + 1
+        self.handlers[oid] = handler
+        return oid
+
+    def send(self, oid, opcode, payload=b"", fd=None):
+        msg = struct.pack("=II", oid, (8 + len(payload)) << 16 | opcode) + payload
+        if fd is None:
+            self.sock.sendall(msg)
+        else:
+            self.sock.sendmsg([msg], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+
+    def read(self):
+        data = self.sock.recv(65536)
+        if not data:
+            raise ConnectionError("the compositor closed the connection")
+        self.buf += data
+        while len(self.buf) >= 8:
+            oid, word = struct.unpack_from("=II", self.buf)
+            size = word >> 16
+            if len(self.buf) < size:
+                break
+            payload, self.buf = self.buf[8:size], self.buf[size:]
+            handler = self.handlers.get(oid)
+            if handler:
+                handler(word & 0xFFFF, payload)
+
+    def on_display(self, opcode, data):
+        if opcode == 0:   # error
+            _, code = struct.unpack_from("=II", data)
+            msg, _ = read_string(data, 8)
+            raise ConnectionError(f"Wayland error {code}: {msg}")
+
+
+class Screens:
+    def __init__(self):
+        self.wl = Wayland()
+        self.conf = settings()
+        self.dev = backlight()
+        self.level = level_of(self.dev)
+        self.manager = None
+        self.outputs = {}   # registry name -> dict(id, name, ready, gamma, size, applied)
+        self.registry = self.wl.new(self.on_registry)
+        self.wl.send(1, 1, struct.pack("=I", self.registry))   # wl_display.get_registry
+
+    # registry
+    def on_registry(self, opcode, data):
+        if opcode == 0:   # global
+            (gname,) = struct.unpack_from("=I", data)
+            iface, off = read_string(data, 4)
+            (version,) = struct.unpack_from("=I", data, off)
+            if iface == "wl_output" and version >= 4:
+                out = {"global": gname, "name": None, "ready": False, "gamma": None, "size": 0, "applied": None}
+                out["id"] = self.bind(gname, iface, 4, lambda op, d, o=out: self.on_output(o, op, d))
+                self.outputs[gname] = out
+            elif iface == "zwlr_gamma_control_manager_v1":
+                self.manager = self.bind(gname, iface, 1, lambda op, d: None)
+                self.update()
+        elif opcode == 1:   # global_remove
+            (gname,) = struct.unpack_from("=I", data)
+            out = self.outputs.pop(gname, None)
+            if out:
+                self.drop_gamma(out)
+                self.wl.send(out["id"], 0)   # wl_output.release
+
+    def bind(self, gname, iface, version, handler):
+        oid = self.wl.new(handler)
+        self.wl.send(self.registry, 0, struct.pack("=I", gname) + wl_string(iface) + struct.pack("=II", version, oid))
+        return oid
+
+    # outputs
+    def on_output(self, out, opcode, data):
+        if opcode == 4:     # name
+            out["name"], _ = read_string(data, 0)
+        elif opcode == 2:   # done
+            out["ready"] = True
+            self.update()
+
+    def on_gamma(self, out, opcode, data):
+        if opcode == 0:     # gamma_size
+            (out["size"],) = struct.unpack_from("=I", data)
+            self.apply(out)
+        elif opcode == 1:   # failed: another app holds it, or the output went away
+            print(f"screens: gamma control for {out['name']} failed", file=sys.stderr)
+            self.drop_gamma(out)
+
+    def drop_gamma(self, out):
+        if out["gamma"]:
+            self.wl.send(out["gamma"], 1)   # destroy (the compositor puts the ramp back)
+            self.wl.handlers.pop(out["gamma"], None)
+        out.update(gamma=None, size=0, applied=None)
+
+    # ramps
+    def gains(self, out):
+        white, follow = setting(self.conf, out["name"])
+        k = scale(self.level, follow)
+        return tuple(round(w * k, 4) for w in white)
+
+    def update(self):
+        if not self.manager:
+            return
+        for out in self.outputs.values():
+            if not out["ready"] or not out["name"]:
+                continue
+            gains = self.gains(out)
+            if gains == (1.0, 1.0, 1.0):
+                self.drop_gamma(out)   # nothing to change: leave the screen alone
+            elif not out["gamma"]:
+                out["gamma"] = self.wl.new(lambda op, d, o=out: self.on_gamma(o, op, d))
+                self.wl.send(self.manager, 0, struct.pack("=II", out["gamma"], out["id"]))
+            else:
+                self.apply(out)
+
+    def apply(self, out):
+        gains, n = self.gains(out), out["size"]
+        if not out["gamma"] or n < 2 or gains == out["applied"]:
+            return
+        ramp = array.array("H")
+        for g in gains:
+            ramp.extend(min(65535, round(65535 * g * i / (n - 1))) for i in range(n))
+        fd = os.memfd_create("majula-gamma", os.MFD_CLOEXEC)
+        try:
+            os.write(fd, ramp.tobytes())
+            os.lseek(fd, 0, os.SEEK_SET)
+            self.wl.send(out["gamma"], 0, fd=fd)   # set_gamma
+        finally:
+            os.close(fd)
+        out["applied"] = gains
+
+    # main loop
+    def run(self):
+        wake_r, wake_w = socket.socketpair()
+        wake_r.setblocking(False)
+        wake_w.setblocking(False)
+        signal.set_wakeup_fd(wake_w.fileno())
+        signal.signal(signal.SIGHUP, lambda *_: None)
+
+        poll = select.poll()
+        poll.register(self.wl.sock, select.POLLIN)
+        poll.register(wake_r, select.POLLIN)
+        bl = None
+        if self.dev:
+            bl = open(self.dev / "actual_brightness", "rb", buffering=0)
+            bl.read()
+            poll.register(bl, select.POLLPRI | select.POLLERR)
+
+        while True:
+            for fd, _ in poll.poll():
+                if fd == self.wl.sock.fileno():
+                    self.wl.read()
+                elif fd == wake_r.fileno():
+                    if signal.SIGHUP in wake_r.recv(64):
+                        self.conf = settings()
+                        self.update()
+                elif bl and fd == bl.fileno():
+                    bl.seek(0)
+                    level = level_of(self.dev, int(bl.read() or 0))
+                    if level != self.level:
+                        self.level = level
+                        self.update()
+
+
+# ---------- test card ----------
+
+GRAYS = ["FFFFFF", "BFBFBF", "808080", "404040", "1A1A1A"]
+COLORS = [("DDD6C6", "text"), ("D1A35C", "accent"), ("E0783E", "ember"), ("465056", "border"),
+          ("171C20", "surface"), ("C99A7E", "skin"), ("FF0000", "red"), ("00FF00", "green"),
+          ("0000FF", "blue")]
+
+
+def test_card(top_half=False):
+    """The same card on every screen, to compare them side by side. Click or any key closes it.
+    top_half leaves the bottom of each screen free (for a terminal, say)."""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import Gdk, Gtk, GtkLayerShell
+
+    def rgb(hex_):
+        return tuple(int(hex_[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+    def patch(cr, x, y, w, h, hex_, label):
+        cr.set_source_rgb(*rgb(hex_))
+        cr.rectangle(x, y, w, h)
+        cr.fill()
+        r, g, b = rgb(hex_)
+        cr.set_source_rgb(*((0.1,) * 3 if 0.3 * r + 0.6 * g + 0.1 * b > 0.5 else (0.85,) * 3))
+        cr.move_to(x + 10, y + h - 12)
+        cr.show_text(label)
+
+    def draw(widget, cr):
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        cr.set_source_rgb(0, 0, 0)
+        cr.paint()
+        cr.select_font_face("Inter")
+        cr.set_font_size(13)
+        top = h * 0.42
+        for i, g in enumerate(GRAYS):
+            patch(cr, i * w / len(GRAYS), 0, w / len(GRAYS) + 1, top, g, "#" + g)
+        steps = 32   # a stepped ramp: the steps should look even and neutral, with no tint
+        for i in range(steps):
+            v = i / (steps - 1)
+            cr.set_source_rgb(v, v, v)
+            cr.rectangle(i * w / steps, top, w / steps + 1, h * 0.12)
+            cr.fill()
+        y = top + h * 0.12
+        for i, (c, name) in enumerate(COLORS):
+            patch(cr, i * w / len(COLORS), y, w / len(COLORS) + 1, h * 0.38, c, name)
+        cr.set_source_rgb(0.64, 0.61, 0.55)
+        cr.move_to(16, h - 20)
+        cr.show_text("Compare the screens side by side.  Click or press any key to close.")
+
+    windows = []
+    display = Gdk.Display.get_default()
+    for i in range(display.get_n_monitors()):
+        win = Gtk.Window()
+        GtkLayerShell.init_for_window(win)
+        GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+        monitor = display.get_monitor(i)
+        GtkLayerShell.set_monitor(win, monitor)
+        GtkLayerShell.set_exclusive_zone(win, -1)
+        GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
+            GtkLayerShell.set_anchor(win, edge, True)
+        if top_half:
+            win.set_size_request(-1, monitor.get_geometry().height // 2)
+        else:
+            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
+        area = Gtk.DrawingArea()
+        area.connect("draw", draw)
+        win.add(area)
+        win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        win.connect("button-press-event", lambda *_: Gtk.main_quit())
+        win.connect("key-press-event", lambda *_: Gtk.main_quit())
+        win.show_all()
+        windows.append(win)
+    Gtk.main()
+
+
+# ---------- commands ----------
+
+def running_pid():
+    try:
+        pid = int(PIDFILE.read_text())
+        if b"screens" in Path(f"/proc/{pid}/cmdline").read_bytes() and pid != os.getpid():
+            return pid
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "reload":
+        pid = running_pid()
+        if not pid:
+            sys.exit("screens is not running")
+        os.kill(pid, signal.SIGHUP)
+    elif cmd == "status":
+        conf, dev = settings(), backlight()
+        level = level_of(dev)
+        print(f"backlight: {dev.name if dev else 'none'} at {level:.0%}")
+        print(f"daemon: {'running' if running_pid() else 'not running'}")
+        for name, (white, follow) in sorted(conf.items()):
+            how = "no" if follow is None else f"full at {follow:.0%}, now {scale(level, follow):.0%}"
+            print(f"{name}: white {' '.join(f'{w:g}' for w in white)}, follow {how}")
+    elif cmd == "test":
+        test_card(top_half=sys.argv[2:3] == ["top"])
+    elif cmd == "run":
+        old = running_pid()
+        if old:
+            # The compositor gives one app each screen's ramp, so wait for the old one to let go.
+            os.kill(old, signal.SIGTERM)
+            for _ in range(50):
+                if not Path(f"/proc/{old}").exists():
+                    break
+                select.select([], [], [], 0.05)
+        PIDFILE.write_text(str(os.getpid()))
+        try:
+            Screens().run()
+        except (ConnectionError, OSError) as err:
+            sys.exit(f"screens: {err}")
+    else:
+        sys.exit("usage: screens [reload|status|test [top]]")
+
+
+if __name__ == "__main__":
+    main()
