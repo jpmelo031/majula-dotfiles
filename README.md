@@ -20,6 +20,7 @@ A warm, dark Hyprland desktop for Arch Linux inspired by Majula from Dark Souls 
 | Dark Souls II font, menu art, cursor, loading screen and the Qt theme, built from your copy of the game | `ds2-extract/` (see its [README](ds2-extract/README.md)) |
 | Qt apps (Dolphin) in Dark Souls II style | `home/.config/Kvantum/`, `home/.config/qt6ct/` |
 | Sound effects for the headset (mono + equalizer) | `home/.local/share/easyeffects/` |
+| Games and sound that keep up on 2 cores: realtime audio, a game-friendly scheduler | `home/.config/pipewire/`, `system/apply-system.sh` |
 | Terminal | `home/.config/kitty/kitty.conf` |
 | GTK, Qt and KDE apps (Dolphin) in dark Majula | `home/.config/gtk-3.0/`, `gtk-4.0/`, `qt6ct/`, `kdeglobals`, `home/.local/share/color-schemes/` |
 | VS Code theme and settings | `vscode/majula-theme/`, `home/.config/Code/User/settings.json` |
@@ -53,7 +54,7 @@ The setup targets one notebook (Samsung 300E5M, 1366x768, Hyprland 0.57 with the
    ./install.sh
    ```
 
-4. Apply the parts that need root: the SDDM login theme, automatic login, the Dark Souls II loading screen and silent boot, Limine, Num Lock from boot, the ABNT2 keymap, Bluetooth, and the lid and hibernation rules.
+4. Apply the parts that need root: the SDDM login theme, automatic login, the Dark Souls II loading screen and silent boot, Limine, Num Lock from boot, the ABNT2 keymap, Bluetooth, the lid and hibernation rules, and the game-friendly scheduler.
 
    ```bash
    sudo bash system/apply-system.sh
@@ -124,6 +125,14 @@ Open the equalizer from Attune spells and save over the preset after tuning. Ins
 ```bash
 busctl set-property org.bluez /org/bluez/hci0/dev_41_42_C3_40_87_A3 org.bluez.Device1 Alias s "Redragon Zeus"
 ```
+
+## Under load
+
+The i5-7200U has 2 cores (4 threads), so a game takes most of it, and anything else that starts (a file manager, a browser, typing in an Electron app) used to make the game's sound crackle and its frame rate drop:
+
+- **Sound**: `rtkit` lets PipeWire, WirePlumber and EasyEffects run their audio threads at realtime priority, ahead of everything else, and `home/.config/pipewire/` keeps app buffers at 512 samples or more (about 11 ms), so a busy moment no longer empties them. Check it with `ps -L -o cls,rtprio,comm -C pipewire`: `data-loop.0` should show `RR 20`.
+- **Processor**: `apply-system.sh` runs `scx_bpfland` (a sched_ext scheduler, `majula-scheduler.service`), which runs a game's frames, input and the window in use ahead of busy background work. With a 60 fps test "game" next to 3 programs keeping the processor full, the kernel's own scheduler dropped 18.5% of the frames, `scx_lavd` 1.8% and bpfland none. `systemctl disable --now majula-scheduler` goes back to the kernel's own scheduler at once.
+- **Desktop**: Hyprland's `render:new_render_scheduling` switches to triple buffering when the shared HD 620 is late with a frame, instead of waiting a whole refresh.
 
 ## Boot
 

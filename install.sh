@@ -132,4 +132,4 @@ fi
 echo
 [[ -d $backup ]] && echo "Replaced files were backed up to $backup"
 echo "Done. Log out and back in to load everything."
-echo "Login screen, Num Lock on boot and no hibernation: sudo bash $repo/system/apply-system.sh"
+echo "Login screen, boot, Num Lock, hibernation and the game scheduler: sudo bash $repo/system/apply-system.sh"

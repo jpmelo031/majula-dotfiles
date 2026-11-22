@@ -80,6 +80,12 @@ hl.config({
         disable_splash_rendering = true,
         background_color         = rgba(c.background),
     },
+
+    -- The HD 620 is shared with games: when a frame of the desktop is late, Hyprland switches
+    -- to triple buffering instead of waiting a whole refresh for it.
+    render = {
+        new_render_scheduling = true,
+    },
 })
 
 -- Num Lock always on, and the keypad covers the broken 5 and 6 keys:

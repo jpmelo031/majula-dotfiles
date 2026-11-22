@@ -30,6 +30,9 @@ pavucontrol
 easyeffects
 lsp-plugins-lv2
 calf
+# Smooth under load: realtime sound, and the scheduler set up by system/apply-system.sh
+rtkit
+scx-scheds
 # Apps
 kitty
 dolphin
