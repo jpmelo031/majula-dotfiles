@@ -1,0 +1,34 @@
+# Everyday apps (official repos), on top of packages.txt. Drop any line you do not want.
+# Recording and editing
+obs-studio
+gst-plugin-pipewire
+kdenlive
+# Games
+steam
+lib32-mesa
+lib32-vulkan-intel
+prismlauncher
+jdk21-openjdk
+# Phone
+android-tools
+scrcpy
+# Chat, music, downloads
+discord
+spotify-launcher
+qbittorrent
+# Network
+ufw
+zerotier-one
+# Development
+base-devel
+git
+github-cli
+nodejs
+npm
+neovim
+nano
+python-pillow
+unzip
+wget
+# The SSD's health
+smartmontools

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# scrcpy from the app menu: mirrors and controls the Android phone with no terminal.
+# Problems (no phone, debugging not allowed, no USB permission, crash) show up as
+# notifications; the scrcpy output of the last run is kept in ~/.cache/scrcpy-launch.log.
+# With several phones connected (USB and Wi-Fi), Rofi asks which one to open.
+# Extra arguments go straight to scrcpy, e.g. scrcpy-launch --turn-screen-off.
+set -u
+
+log="${XDG_CACHE_HOME:-$HOME/.cache}/scrcpy-launch.log"
+mkdir -p "${log%/*}"
+
+notify() { notify-send -a scrcpy -i scrcpy "$@"; }
+
+adb start-server >/dev/null 2>&1
+
+ready=() names=() unauthorized=0 no_permission=0
+while read -r serial state rest; do
+    [[ -z $serial || $serial == List ]] && continue
+    case $state in
+        device)
+            model=$(grep -o 'model:[^ ]*' <<<"$rest" | cut -d: -f2 | tr _ ' ')
+            [[ $serial == *:* || $serial == *._adb-tls-connect._tcp* ]] && via=Wi-Fi || via=USB
+            ready+=("$serial")
+            names+=("${model:-$serial}  ($via)")
+            ;;
+        unauthorized) unauthorized=1 ;;
+        no) no_permission=1 ;;       # "no permissions (missing udev rules? ...)"
+    esac
+done < <(adb devices -l 2>/dev/null)
+
+if (( ${#ready[@]} == 0 )); then
+    if (( unauthorized )); then
+        notify "Allow USB debugging" "Unlock the phone, accept the \"Allow USB debugging?\" prompt and open scrcpy again."
+    elif (( no_permission )); then
+        notify "No permission to use the phone" "Set the phone's USB mode to File transfer, or install the rules with: sudo pacman -S android-udev (then replug the cable)."
+    else
+        notify "No Android phone found" "Connect it by USB with USB debugging on (Settings > Developer options)."
+    fi
+    exit 1
+fi
+
+serial=${ready[0]}
+if (( ${#ready[@]} > 1 )); then
+    i=$(printf '%s\n' "${names[@]}" |
+        rofi -dmenu -i -no-custom -format i -theme-str 'entry { placeholder: "Phone"; }') || exit 0
+    [[ -n $i ]] || exit 0
+    serial=${ready[$i]}
+fi
+
+scrcpy -s "$serial" "$@" >"$log" 2>&1
+status=$?
+
+case $status in
+    0) ;;                            # window closed normally
+    2) notify "Phone disconnected" "The connection to the phone was lost." ;;
+    *)
+        error=$(grep -E '^(ERROR|FATAL):' "$log" | tail -n 1 | sed -E 's/^[A-Z]+: *//')
+        notify "scrcpy failed" "${error:-Exit code $status.} Full output: $log"
+        ;;
+esac
+exit "$status"

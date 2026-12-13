@@ -7,11 +7,12 @@
   bonfire burn      lock, log out, suspend, reboot, shut down
   bonfire items     clipboard history
 
-Esc goes back one menu, like B in the game. Typing filters the list; on the first
-menu, typing an app name that matches nothing there searches all apps instead.
+Esc goes back one menu, like B in the game. Typing filters the list; on Majula and
+Travel it also lists every app whose name matches, best match first, so Enter opens it.
 """
 import configparser
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -19,7 +20,6 @@ import sys
 from pathlib import Path
 
 HOME = Path.home()
-WINDOWS = Path("/usr/local/bin/reboot-to-windows")
 
 # Freedesktop main categories, grouped into the "areas" shown under Travel.
 AREAS = [
@@ -36,23 +36,40 @@ AREAS = [
 ]
 
 
-def menu(title, entries, selected=0, custom=False, columns=None):
-    """Shows a list; returns the chosen index, the typed text (custom=True), or None on Esc."""
+ROWS = 11                       # rows the bonfire window shows (bonfire.rasi)
+HIDE_ROW = ("element selected.urgent { background-color: transparent;"
+            " background-image: linear-gradient(transparent, transparent); }")
+
+
+def menu(title, entries, selected=0, columns=None, hidden=()):
+    """Shows a list; returns the chosen index, or None on Esc.
+
+    hidden: more rows (app names) that only show up while typing, so a name typed on a
+    menu lists the matching apps right away, best match first. Blank rows that match no
+    text keep them below the window while the filter is empty; an index past the
+    entries is one of these, counted from len(entries).
+    """
     title = title.replace('"', "'")
-    args = ["rofi", "-dmenu", "-i", "-format", "i:f", "-selected-row", str(selected),
+    rows = list(entries)
+    args = ["rofi", "-dmenu", "-i", "-no-custom", "-format", "i", "-selected-row", str(selected),
             "-theme-str", f'entry {{ placeholder: "{title}"; }}']
-    if not custom:
-        args.append("-no-custom")
+    pad = 0
+    if hidden:
+        pad = ROWS - len(rows) % ROWS
+        # blank rows can't be picked and show no highlight; no cycling, or Up from the
+        # first entry would land on the last app
+        rows += ["\0nonselectable\x1ftrue"] * pad + list(hidden)
+        args += ["-sort", "-sorting-method", "fzf", "-no-cycle",
+                 "-u", f"{len(entries)}-{len(entries) + pad - 1}", "-theme-str", HIDE_ROW]
     if columns:
         args += ["-display-columns", columns]
-    r = subprocess.run(args, input="\n".join(entries), capture_output=True, text=True)
+    r = subprocess.run(args, input="\n".join(rows), capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():
         return None
-    index, _, text = r.stdout.rstrip("\n").partition(":")
-    index = int(index)
+    index = int(r.stdout)
     if index < 0:
-        return text if custom and text else None
-    return index
+        return None
+    return index - pad if index >= len(entries) else index
 
 
 def run(*cmd):
@@ -133,47 +150,68 @@ def areas():
     return [(a, sorted(lst, key=lambda x: x[0].lower())) for a, lst in groups.items() if lst]
 
 
+def entry(app_id):
+    """The [Desktop Entry] section of an app id, from the first dir that has it."""
+    for base in desktop_dirs():
+        path = base / app_id
+        if not path.is_file():
+            # ids of entries in subfolders join the folders with "-"
+            path = next((p for p in base.rglob("*.desktop")
+                         if str(p.relative_to(base)).replace("/", "-") == app_id), None)
+        if path:
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            cp.read(path, encoding="utf-8")
+            return cp["Desktop Entry"]
+    raise KeyError(app_id)
+
+
 def launch(app_id):
-    run("uwsm", "app", "--", app_id)
+    # uwsm only takes ids made of letters, digits, "_", "." and "-". Steam names its game
+    # entries after the game ("DARK SOULS II Scholar of the First Sin.desktop"), so for those
+    # the entry's own command goes to uwsm instead, without the %f/%u-style placeholders.
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.desktop", app_id):
+        run("uwsm", "app", "--", app_id)
+        return
+    try:
+        e = entry(app_id)
+        args = [a.replace("%%", "%") for a in shlex.split(e["Exec"])
+                if not re.fullmatch(r"%[fFuUdDnNickvm]", a)]
+    except (KeyError, ValueError, configparser.Error) as err:
+        notify(f"Could not open {app_id}: {err}")
+        return
+    run("uwsm", "app", *(["-T"] if e.get("Terminal") == "true" else []), "--", *args)
 
 
-def pick_app(title, entries, query=None):
-    names = [n for n, _ in entries]
-    if query:
-        r = subprocess.run(["rofi", "-dmenu", "-i", "-format", "i", "-no-custom", "-filter", query,
-                            "-theme-str", f'entry {{ placeholder: "{title}"; }}'],
-                           input="\n".join(names), capture_output=True, text=True)
-        i = int(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
-    else:
-        i = menu(title, names)
+def pick_app(title, entries):
+    i = menu(title, [n for n, _ in entries])
     if i is None:
         return False
     launch(entries[i][1])
     return True
 
 
+def all_apps(groups):
+    """Every app of the areas as (name, desktop id), by name."""
+    return sorted((app for _, lst in groups for app in lst), key=lambda x: x[0].lower())
+
+
 def travel():
     groups = areas()
-    entries = [a for a, _ in groups] + (["Drangleic (Windows)"] if WINDOWS.exists() else [])
+    everything = all_apps(groups)
+    entries = [a for a, _ in groups]
     sel = 0
     while True:
-        i = menu("Travel", entries, sel)
+        i = menu("Travel", entries, sel, hidden=[n for n, _ in everything])
         if i is None:
             return False
+        if i >= len(entries):           # typed an app name and picked the app
+            launch(everything[i - len(entries)][1])
+            return True
         sel = i
-        if i == len(groups):
-            if menu("Travel to Windows?", ["Yes", "No"], 1) == 0:
-                run("sudo", "-n", str(WINDOWS))
-                return True
-            continue
         area, entries_in_area = groups[i]
         if pick_app(area, entries_in_area):
             return True
-
-
-def search(query):
-    everything = sorted(((n, i) for i, (n, _) in apps().items()), key=lambda x: x[0].lower())
-    return pick_app("Travel", everything, query)
 
 
 # ---------------------------------------------------------- Attune spells (sound)
@@ -226,8 +264,6 @@ def attune():
 
 def burn():
     entries = ["Lock", "Log out", "Suspend", "Reboot", "Shut down"]
-    if WINDOWS.exists():
-        entries.insert(4, "Reboot into Windows")
     i = menu("Burn", entries)
     if i is None:
         return False
@@ -237,7 +273,6 @@ def burn():
         "Log out": ["uwsm", "stop"],
         "Suspend": ["systemctl", "suspend"],
         "Reboot": ["systemctl", "reboot"],
-        "Reboot into Windows": ["sudo", "-n", str(WINDOWS)],
         "Shut down": ["systemctl", "poweroff"],
     }
     run(*commands[action])
@@ -265,15 +300,16 @@ def item_box():
 
 def majula():
     actions = [travel, attune, burn, item_box]
+    everything = all_apps(areas())
     sel = 0
     while True:
-        i = menu("Majula", ["Travel", "Attune spells", "Burn", "Item box"], sel, custom=True)
+        i = menu("Majula", ["Travel", "Attune spells", "Burn", "Item box"], sel,
+                 hidden=[n for n, _ in everything])
         if i is None:
             return
-        if isinstance(i, str):        # typed something that is not a menu entry: search apps
-            if search(i):
-                return
-            continue
+        if i >= len(actions):           # typed an app name and picked the app
+            launch(everything[i - len(actions)][1])
+            return
         sel = i
         if actions[i]():
             return

@@ -118,6 +118,25 @@ hl.window_rule({
     center = true,
 })
 
+-- scrcpy (the phone mirror) floats in the middle at the phone's own size instead of being
+-- stretched into a tile.
+hl.window_rule({
+    name   = "scrcpy-float",
+    match  = { class = "^scrcpy$" },
+    float  = true,
+    center = true,
+})
+
+-- OBS lives on workspace 10 (the LG): the main window and every dialog open there, and none of
+-- them take focus on their own, so OBS never pulls the mouse out of a game on the laptop.
+-- Hover a dialog to focus it (follow_mouse = 1).
+hl.window_rule({
+    name  = "obs-own-workspace",
+    match = { class = "^com\\.obsproject\\.Studio$" },
+    workspace        = "10 silent",
+    no_initial_focus = true,
+})
+
 -------------------
 ---- AUTOSTART ----
 -------------------
@@ -135,6 +154,8 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("command -v easyeffects >/dev/null && uwsm app -- easyeffects --service-mode --hide-window")
     hl.exec_cmd("uwsm app -- /usr/lib/polkit-kde-authentication-agent-1")
     hl.exec_cmd("uwsm app -- " .. scripts .. "screens")   -- the monitor dims with the laptop
+    -- A copy of Hyprland's log on disk, so a crash leaves a trail (~/.local/state/hypr-crashlogs).
+    hl.exec_cmd(scripts .. "keep-log")
 end)
 
 ------------------
@@ -153,6 +174,7 @@ hl.bind(mainMod .. " + ESCAPE",     hl.dsp.exec_cmd(scripts .. "bonfire burn"))
 hl.bind(mainMod .. " + SHIFT + V",  hl.dsp.exec_cmd(scripts .. "bonfire items"))
 hl.bind("PRINT",                    hl.dsp.exec_cmd(scripts .. "screenshot area"))
 hl.bind("SHIFT + PRINT",            hl.dsp.exec_cmd(scripts .. "screenshot full"))
+hl.bind("F9",                       hl.dsp.exec_cmd(scripts .. "obs-clip"))   -- OBS: save the last 30 s as a clip
 hl.bind(mainMod .. " + SHIFT + R",  hl.dsp.exec_cmd(scripts .. "rice"))   -- rice showcase (again = close)
 
 -- Broken F2 and F5: AltGr + the key to their left sends them to the active window.

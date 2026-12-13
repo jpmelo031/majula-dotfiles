@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Packs what a new install cannot download again (keys, conversations with Claude, projects,
+# saves, browser profile, Wi-Fi and Bluetooth pairings...) into one encrypted backup.
+#   migrate/backup --list             what goes in, with sizes; writes nothing
+#   migrate/backup /run/media/you/PENDRIVE
+#   migrate/backup --force FOLDER     even with the browser, Steam or OBS open
+# It asks for a passphrase: without it nobody opens the backup, you included.
+# Themes, packages and settings are not here: they are in the repo (bootstrap.sh).
+set -euo pipefail
+
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+list=false force=false dest=
+for arg in "$@"; do
+  case $arg in
+    --list) list=true ;;
+    --force) force=true ;;
+    -*) sed -n '2,10s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 1 ;;
+    *) dest=$arg ;;
+  esac
+done
+$list || [[ -d $dest && -w $dest ]] || { echo "Give a folder that exists and can be written to (a mounted pen drive)." >&2; exit 1; }
+
+cd "$HOME"
+steam=.local/share/Steam
+ds2="$steam/steamapps/common/Dark Souls II Scholar of the First Sin/Game"
+
+# Relative to the home folder; the ones that do not exist are skipped.
+wanted=(
+  # Keys and logins
+  .ssh .gitconfig .config/gh .android/adbkey .android/adbkey.pub .local/share/keyrings
+  # Claude Code and the Claude app: conversations, memory, settings
+  .claude .claude.json .config/Claude
+  # Work and personal files
+  Projects Documents Pictures Videos Music Desktop Downloads .bash_history
+  .buildsmith .local/bin/pssk-backup .local/bin/pssk-restaurar
+  # Browser: passwords, tabs, extensions, cookies
+  .config/zen
+  # Apps
+  .config/obs-studio .config/easyeffects .config/TeamSpeak .config/qBittorrent .config/mpv
+  .local/share/cobra-rgb .config/hypr/wallpapers .local/state/hypr-crashlogs
+  # Games: saves and settings, not the games
+  .config/StardewValley/Saves
+  .local/share/PrismLauncher/instances .local/share/PrismLauncher/accounts.json
+  .local/share/PrismLauncher/prismlauncher.cfg .local/share/PrismLauncher/instgroups.json
+  .local/share/PrismLauncher/icons
+  "$steam/steamapps/compatdata/335300/pfx/drive_c/users/steamuser/AppData/Roaming/DarkSoulsII"
+  "$ds2/SeamlessCoop"
+  "$steam/steamapps/common/Half-Life/cstrike/userconfig.cfg"
+  "$steam/steamapps/common/Half-Life/cstrike/config.cfg"
+)
+for f in "$steam"/userdata/*/config/localconfig.vdf; do wanted+=("$f"); done   # launch options
+
+# Rebuilt or downloaded again by the programs themselves. Claude and the browser sign in with
+# what is kept; Claude Code asks for one new login.
+excluded=(
+  node_modules .venv target .gradle __pycache__ .pytest_cache '*.iso'
+  .claude/.credentials.json .claude/cache .claude/downloads .claude/telemetry .claude/paste-cache
+  .claude/shell-snapshots .claude/session-env
+  '.config/Claude/*Cache*' .config/Claude/claude-code .config/Claude/claude-code-spare
+  .config/Claude/Crashpad .config/Claude/sentry .config/Claude/logs
+  .buildsmith/cache .buildsmith/venv .buildsmith/overlay-navegador .buildsmith/tmp
+  .config/obs-studio/logs .config/obs-studio/profiler_data
+)
+# Offline data of single websites, when huge (the site downloads it again).
+while IFS= read -r line; do
+  size=${line%%$'\t'*} dir=${line#*$'\t'}
+  (( size < 500 )) && continue
+  excluded+=("$(sed 's/[][*?\\]/\\&/g' <<< "$dir")")
+  echo "Leaving out ${size} MB of offline data from ${dir##*/}"
+done < <(du -sm .config/zen/*/storage/default/http* 2>/dev/null)
+
+paths=()
+for p in "${wanted[@]}"; do [[ -e $p ]] && paths+=("$p"); done
+flags=(--anchored --no-wildcards-match-slash)
+for e in "${excluded[@]}"; do
+  if [[ $e == */* ]]; then flags+=(--anchored "--exclude=$e"); else flags+=(--no-anchored "--exclude=$e"); fi
+done
+flags+=(--warning=no-file-ignored --warning=no-file-changed)   # sockets; files still being written
+
+echo
+total=0
+for p in "${paths[@]}"; do
+  bytes=$(tar "${flags[@]}" -cf - -- "$p" 2>/dev/null | wc -c)
+  total=$((total + bytes))
+  printf '%8s MB  %s\n' "$((bytes / 1000000))" "$p"
+done
+printf '%8s MB  in total, before compression\n\n' "$((total / 1000000))"
+$list && exit 0
+
+if ! $force; then
+  for app in zen-bin steam obs Discord prismlauncher; do
+    if pgrep -x -u "$USER" "$app" >/dev/null; then
+      echo "$app is open: its files could be copied half-written. Close it, or use --force." >&2
+      exit 1
+    fi
+  done
+fi
+free=$(df --output=avail -B1 "$dest" | tail -n1)
+(( free > total )) || { echo "Not enough room in $dest: $((free / 1000000)) MB free." >&2; exit 1; }
+
+# Plain copies only ever live in memory (XDG_RUNTIME_DIR), never on the disk or the pen drive.
+work=$(mktemp -d -p "${XDG_RUNTIME_DIR:?}" majula-backup.XXXX)
+trap 'gpgconf --homedir "$work/gpg" --kill all 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir -m 700 "$work/gpg" "$work/majula-migrate"
+gpg_opts=(--homedir "$work/gpg" --quiet)
+if [[ -n ${MAJULA_PASSPHRASE_FILE:-} ]]; then   # for tests
+  gpg_opts+=(--batch --pinentry-mode loopback --passphrase-file "$MAJULA_PASSPHRASE_FILE")
+else
+  GPG_TTY=$(tty) || { echo "Run it in a terminal: it has to ask for a passphrase." >&2; exit 1; }
+  export GPG_TTY
+  # The passphrase stays in memory long enough to check the backup at the end.
+  printf 'default-cache-ttl 14400\nmax-cache-ttl 14400\n' > "$work/gpg/gpg-agent.conf"
+fi
+
+# A picture of this system, to look things up later.
+info=$work/majula-migrate
+echo "$HOME" > "$info/home"
+pacman -Qqen > "$info/packages-official.txt"; pacman -Qqem > "$info/packages-aur.txt"
+systemctl list-unit-files --state=enabled --no-legend > "$info/services.txt"
+id > "$info/groups.txt"; lsblk -f > "$info/disks.txt"; cat /proc/cmdline > "$info/kernel-cmdline.txt"
+[[ -x .buildsmith/venv/bin/pip ]] && .buildsmith/venv/bin/pip freeze > "$info/buildsmith-requirements.txt"
+
+if [[ -z ${MAJULA_SKIP_ROOT:-} ]]; then
+  echo "==> Wi-Fi networks, Bluetooth pairings, ZeroTier identity and firewall rules (needs root)"
+  sudo tar -C / --ignore-failed-read -cf - etc/NetworkManager/system-connections var/lib/bluetooth \
+    var/lib/zerotier-one/identity.public var/lib/zerotier-one/identity.secret \
+    var/lib/zerotier-one/networks.d etc/ufw/user.rules etc/ufw/user6.rules \
+    --exclude='var/lib/bluetooth/*/cache' 2>/dev/null > "$info/root.tar" || true
+  [[ $(tar -tf "$info/root.tar" | wc -l) -gt 3 ]] || { echo "Could not read the root files." >&2; exit 1; }
+fi
+
+name=majula-backup-$(date +%Y-%m-%d_%H-%M)
+out=$dest/$name
+mkdir "$out"
+echo "==> Writing $out (choose a passphrase you will not forget)"
+# In pieces of 3 GB: FAT pen drives do not take files of 4 GB or more.
+status=0
+{ tar "${flags[@]}" -cf - -C "$work" majula-migrate -C "$HOME" -- "${paths[@]}" || echo "tar $?" > "$work/tar-status"; } |
+  zstd -T0 -6 --quiet |
+  gpg "${gpg_opts[@]}" --symmetric --cipher-algo AES256 --compress-algo none |
+  split -b 3000000000 -a 2 - "$out/data.tar.zst.gpg." || status=$?
+# tar ends with 1 when a file changed while being read (this conversation's log); 2 is an error.
+[[ $status -eq 0 && $(cat "$work/tar-status" 2>/dev/null) != "tar 2" ]] ||
+  { echo "Something failed; do not trust $out" >&2; exit 1; }
+
+install -m 755 "$here/restore" "$out/restore"
+install -m 644 "$here/PASSO-A-PASSO.md" "$out/PASSO-A-PASSO.md"
+(cd "$out" && sha256sum data.tar.zst.gpg.* > SHA256SUMS)
+sync -f "$out"
+
+echo "==> Checking: opening it again from $dest"
+count=$(cat "$out"/data.tar.zst.gpg.* | gpg "${gpg_opts[@]}" --decrypt | zstd -dc | tar -tf - | tee "$work/files" | wc -l)
+for must in .ssh/id_ed25519 .claude/projects/ Projects/majula-dotfiles/ds2-assets/build/ majula-migrate/home; do
+  [[ ! -e $HOME/$must && $must != majula-migrate/* ]] || grep -qxF "$must" "$work/files" ||
+    { echo "$must is missing from the backup" >&2; exit 1; }
+done
+echo
+echo "Done: $count files, $(du -sh "$out" | cut -f1), in $out"
+echo "Keep a second copy somewhere else before wiping the disk."

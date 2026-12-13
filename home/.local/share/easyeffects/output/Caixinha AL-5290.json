@@ -1,0 +1,150 @@
+{
+    "output": {
+        "blocklist": [],
+        "plugins_order": [
+            "equalizer#0",
+            "limiter#0"
+        ],
+        "equalizer#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "IIR",
+            "num-bands": 5,
+            "split-channels": false,
+            "balance": 0.0,
+            "pitch-left": 0.0,
+            "pitch-right": 0.0,
+            "left": {
+                "band0": {
+                    "type": "Hi-pass",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 45.0,
+                    "gain": 0.0,
+                    "q": 0.7,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band1": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 95.0,
+                    "gain": 5.5,
+                    "q": 0.9,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band2": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 300.0,
+                    "gain": -2.0,
+                    "q": 1.0,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band3": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 2800.0,
+                    "gain": 1.5,
+                    "q": 1.0,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band4": {
+                    "type": "Hi-shelf",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 9000.0,
+                    "gain": 2.0,
+                    "q": 0.7,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                }
+            },
+            "right": {
+                "band0": {
+                    "type": "Hi-pass",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 45.0,
+                    "gain": 0.0,
+                    "q": 0.7,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band1": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 95.0,
+                    "gain": 5.5,
+                    "q": 0.9,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band2": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 300.0,
+                    "gain": -2.0,
+                    "q": 1.0,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band3": {
+                    "type": "Bell",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 2800.0,
+                    "gain": 1.5,
+                    "q": 1.0,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                },
+                "band4": {
+                    "type": "Hi-shelf",
+                    "mode": "RLC (BT)",
+                    "slope": "x1",
+                    "frequency": 9000.0,
+                    "gain": 2.0,
+                    "q": 0.7,
+                    "width": 4.0,
+                    "mute": false,
+                    "solo": false
+                }
+            }
+        },
+        "limiter#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "Herm Thin",
+            "oversampling": "None",
+            "dithering": "None",
+            "threshold": -1.0,
+            "lookahead": 5.0,
+            "attack": 5.0,
+            "release": 20.0,
+            "stereo-link": 100.0,
+            "sidechain-preamp": 0.0,
+            "gain-boost": false,
+            "alr": false
+        }
+    }
+}

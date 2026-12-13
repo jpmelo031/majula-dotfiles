@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=scrcpy
+GenericName=Android Remote Control
+Comment=Mirror and control the Android phone (no terminal; problems show up as notifications)
+Exec=~/.config/hypr/scripts/scrcpy-launch
+Icon=scrcpy
+Terminal=false
+Categories=Utility;RemoteAccess;
+Keywords=adb;android;screen;mirroring;display;control;phone;device;
+StartupNotify=false

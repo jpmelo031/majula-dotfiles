@@ -25,5 +25,6 @@
     "editor.bracketPairColorization.enabled": true,
     "editor.guides.bracketPairs": "active",
     "editor.renderLineHighlight": "all",
-    "editor.stickyScroll.enabled": false
+    "editor.stickyScroll.enabled": false,
+    "files.autoSave": "afterDelay"
 }

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""obs-clip: save the last 30 s of gameplay from OBS's replay buffer (F9 in Hyprland).
+
+OBS global hotkeys don't work on Wayland, so this talks to OBS over its built-in websocket
+(Tools > WebSocket Server Settings), reading the password from OBS's own config. Standard
+library only, nothing to install.
+
+  obs-clip                     save a clip (starts the replay buffer first if it is off)
+  obs-clip call TYPE [JSON]    send any obs-websocket request and print the reply
+"""
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+CONFIG = os.path.expanduser("~/.config/obs-studio/plugin_config/obs-websocket/config.json")
+EVENTS_OUTPUTS = 1 << 6  # ReplayBufferSaved and friends
+
+
+class OBSError(Exception):
+    pass
+
+
+class OBS:
+    def __init__(self, timeout=5.0):
+        with open(CONFIG) as f:
+            cfg = json.load(f)
+        if not cfg.get("server_enabled"):
+            raise OBSError("the websocket server is off in OBS")
+        self.buf = b""
+        self.events = []
+        self.next_id = 0
+        self.sock = socket.create_connection(("127.0.0.1", cfg.get("server_port", 4455)), timeout=timeout)
+        self._handshake()
+
+        hello = self._recv()["d"]
+        identify = {"rpcVersion": 1, "eventSubscriptions": EVENTS_OUTPUTS}
+        auth = hello.get("authentication")
+        if auth:
+            secret = _b64sha(cfg.get("server_password", "") + auth["salt"])
+            identify["authentication"] = _b64sha(secret + auth["challenge"])
+        self._send({"op": 1, "d": identify})
+        if self._recv().get("op") != 2:
+            raise OBSError("OBS did not accept the login")
+
+    # --- requests and events -------------------------------------------------------------
+
+    def call(self, request_type, data=None):
+        self.next_id += 1
+        rid = str(self.next_id)
+        self._send({"op": 6, "d": {"requestType": request_type, "requestId": rid, "requestData": data or {}}})
+        while True:
+            msg = self._recv()
+            if msg["op"] == 5:
+                self.events.append(msg["d"])
+            elif msg["op"] == 7 and msg["d"]["requestId"] == rid:
+                status = msg["d"]["requestStatus"]
+                if not status["result"]:
+                    raise OBSError(f"{request_type}: {status.get('comment') or status['code']}")
+                return msg["d"].get("responseData", {})
+
+    def wait_event(self, event_type, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            for ev in self.events:
+                if ev["eventType"] == event_type:
+                    self.events.remove(ev)
+                    return ev["eventData"]
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self.sock.settimeout(left)
+            try:
+                msg = self._recv()
+            except TimeoutError:
+                return None
+            if msg["op"] == 5:
+                self.events.append(msg["d"])
+
+    # --- minimal websocket client (RFC 6455) ----------------------------------------------
+
+    def _handshake(self):
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(
+            (
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Protocol: obswebsocket.json\r\n\r\n"
+            ).encode()
+        )
+        while b"\r\n\r\n" not in self.buf:
+            self._fill()
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise OBSError("OBS refused the websocket connection")
+
+    def _fill(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise OBSError("OBS closed the connection")
+        self.buf += chunk
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            self._fill()
+        data, self.buf = self.buf[:n], self.buf[n:]
+        return data
+
+    def _frame(self, opcode, payload):
+        n = len(payload)
+        if n < 126:
+            header = struct.pack("!BB", 0x80 | opcode, 0x80 | n)
+        elif n < 1 << 16:
+            header = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, n)
+        else:
+            header = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, n)
+        mask = os.urandom(4)
+        self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _send(self, msg):
+        self._frame(0x1, json.dumps(msg).encode())
+
+    def _recv(self):
+        data = b""
+        while True:
+            b1, b2 = self._read(2)
+            opcode, n = b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8))[0]
+            mask = self._read(4) if b2 & 0x80 else None
+            payload = self._read(n)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode == 0x8:
+                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 0
+                raise OBSError(f"OBS closed the connection ({code} {payload[2:].decode(errors='replace')})")
+            if opcode == 0x9:
+                self._frame(0xA, payload)
+                continue
+            if opcode == 0xA:
+                continue
+            data += payload
+            if b1 & 0x80:
+                return json.loads(data)
+
+
+def _b64sha(text):
+    return base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
+
+
+def notify(title, body="", urgent=False):
+    cmd = ["notify-send", "-a", "OBS", "-i", "com.obsproject.Studio", "-t", "3000"]
+    if urgent:
+        cmd += ["-u", "critical"]
+    subprocess.run(cmd + [title, body], check=False)
+
+
+def save_clip():
+    try:
+        obs = OBS()
+    except (OSError, OBSError):
+        notify("OBS is not open", "Open «OBS Clips» to record clips with F9.", urgent=True)
+        return 1
+    try:
+        if not obs.call("GetReplayBufferStatus")["outputActive"]:
+            obs.call("StartReplayBuffer")
+            notify("Replay buffer was off", "Started it now. Press F9 again after your next play.")
+            return 0
+        obs.call("SaveReplayBuffer")
+        saved = obs.wait_event("ReplayBufferSaved", 15)
+    except (OSError, OBSError) as e:
+        notify("Clip not saved", str(e), urgent=True)
+        return 1
+    path = saved["savedReplayPath"] if saved else "(OBS is still writing it)"
+    notify("Clip saved", path.replace(os.path.expanduser("~"), "~", 1))
+    return 0
+
+
+def main(argv):
+    if not argv:
+        return save_clip()
+    if argv[0] == "call" and len(argv) in (2, 3):
+        reply = OBS().call(argv[1], json.loads(argv[2]) if len(argv) == 3 else None)
+        print(json.dumps(reply, indent=2, ensure_ascii=False))
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=scrcpy (console)
+Exec=scrcpy
+Terminal=true
+NoDisplay=true

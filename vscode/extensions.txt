@@ -1,0 +1,7 @@
+dracula-theme.theme-dracula
+formulahendry.code-runner
+ms-python.debugpy
+ms-python.python
+ms-python.vscode-pylance
+ms-python.vscode-python-envs
+ritwickdey.liveserver

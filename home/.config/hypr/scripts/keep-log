@@ -1,0 +1,13 @@
+#!/bin/sh
+# Keep-log: copies this Hyprland's log to disk as it is written. The original lives in
+# /run/user (RAM): it is gone after a reboot, and Hyprland sometimes dies without a word.
+#   ~/.local/state/hypr-crashlogs/current.log   this session
+#   ~/.local/state/hypr-crashlogs/previous.log  the session before (look here after a crash)
+# Started by majula.lua; stops on its own when Hyprland exits.
+
+dir="$HOME/.local/state/hypr-crashlogs"
+log="$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.log"
+
+mkdir -p "$dir"
+[ -f "$dir/current.log" ] && mv -f "$dir/current.log" "$dir/previous.log"
+exec tail --pid="$(pgrep -nx Hyprland)" -n +1 -F "$log" > "$dir/current.log" 2>/dev/null

@@ -2,3 +2,8 @@
 export QT_QPA_PLATFORMTHEME=qt6ct
 export XCURSOR_THEME=Drangleic
 export XCURSOR_SIZE=24
+
+# Hyprland without realtime priority. With it, the kernel SIGKILLs Hyprland (silently: no log,
+# no crash report) if its main thread runs 200ms without sleeping: the most likely cause of the
+# crashes on 2026-11-24 and 2026-11-27 (game + OBS). Remove this line to get the realtime back.
+export HYPRLAND_NO_RT=1

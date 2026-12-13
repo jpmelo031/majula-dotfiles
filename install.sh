@@ -28,11 +28,12 @@ without_ds2() {
 
 # A repo file as it should look on this machine.
 render() {
-  if [[ $1 == */.config/qt6ct/qt6ct.conf ]]; then
-    sed "s|^color_scheme_path=~/|color_scheme_path=$HOME/|" "$1" | without_ds2   # qt6ct needs an absolute path
-  else
-    without_ds2 < "$1"
-  fi
+  case $1 in
+    # qt6ct and app entries need absolute paths (uwsm breaks on "$HOME" in an Exec= line).
+    */.config/qt6ct/qt6ct.conf) sed "s|^color_scheme_path=~/|color_scheme_path=$HOME/|" "$1" | without_ds2 ;;
+    *.desktop) sed "s|^Exec=~/|Exec=$HOME/|" "$1" ;;
+    *) without_ds2 < "$1" ;;
+  esac
 }
 
 echo "==> Dotfiles"
@@ -96,11 +97,11 @@ done
 gtk-update-icon-cache -q -f "$icons" 2>/dev/null || true
 
 echo "==> Hyprland"
-# Keep Hyprland's own generated config and load the theme from its last line.
+# hyprland.lua comes from the repo (copied above): Hyprland's generated default changes between
+# versions (another launcher, another keyboard layout), so a new install would behave differently.
+# Its last line loads the theme.
 hypr="$HOME/.config/hypr/hyprland.lua"
-[[ -e $hypr ]] || cp /usr/share/hypr/hyprland.lua "$hypr"
-grep -q 'require("majula")' "$hypr" ||
-  printf '\n-- Majula theme (look, autostart and extra keybinds)\nrequire("majula")\n' >> "$hypr"
+grep -q 'require("majula")' "$hypr" || { echo "    $hypr does not load the theme" >&2; exit 1; }
 
 echo "==> GTK dark mode"
 if command -v gsettings >/dev/null; then

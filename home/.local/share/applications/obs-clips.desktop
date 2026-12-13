@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OBS Clips
+GenericName=Gameplay clips
+Comment=OBS recording the full screen in 16:9 with the replay buffer on (F9 saves the last 30 s)
+Exec=obs --profile Horizontal --collection Horizontal --startreplaybuffer
+Icon=com.obsproject.Studio
+Terminal=false
+Categories=AudioVideo;Recorder;
+StartupWMClass=com.obsproject.Studio

@@ -2,8 +2,7 @@
 # Parts of the Majula theme that live outside the home folder (need root).
 # Usage: sudo bash system/apply-system.sh
 # Safe to run as many times as you like; it reapplies everything from scratch.
-# Run it again after installing Windows: it then adds Windows to the boot menu and the
-# bonfire's Travel list, and puts Limine back if the Windows installer replaced it.
+# Works on Arch (one kernel image on the ESP, booted by Limine) and on CachyOS with Limine.
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "Run it with sudo: sudo bash $0" >&2; exit 1; }
@@ -12,6 +11,15 @@ user=${SUDO_USER:-$(id -nu "${PKEXEC_UID:-0}")}
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(dirname -- "$here")"
 ds2="$repo/ds2-assets/build/plymouth"   # built from your copy of Dark Souls II by ds2-extract/extract
+
+# How this system builds its boot entries.
+if command -v limine-mkinitcpio >/dev/null; then
+  boot=cachyos
+elif [[ -f /etc/kernel/cmdline && -e /boot/vmlinuz-linux ]]; then
+  boot=arch
+else
+  boot=other
+fi
 
 echo "==> Majula SDDM theme"
 install -d /usr/share/sddm/themes/majula
@@ -62,6 +70,8 @@ CONF
 # waited for the Wi-Fi to connect (ZeroTier wants the network online): seconds of black screen.
 # NetworkManager still connects as usual; boot just does not wait for it.
 systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+# --force: takes the place of another login screen the installer may have set up.
+systemctl enable --force sddm.service
 
 echo "==> ABNT2 keyboard on the login screen and in the TTYs"
 localectl set-keymap br-abnt2
@@ -112,6 +122,8 @@ else
 [Unit]
 Description=bpfland scheduler (sched_ext): games and the window in use run first
 ConditionPathIsDirectory=/sys/kernel/sched_ext
+# Only one sched_ext scheduler can run; CachyOS' tools start theirs through these.
+Conflicts=scx_loader.service scx.service
 
 [Service]
 ExecStart=/usr/bin/scx_bpfland
@@ -126,13 +138,24 @@ CONF
   systemctl restart majula-scheduler.service
 fi
 
-echo "==> Backup of the boot partition (before touching anything on it)"
+echo "==> More patience before resetting the graphics chip"
+# On 2026-11-24 a game kept the HD 620 busy past the kernel's 640 ms limit, the kernel reset the
+# chip and the desktop died with it. 2 s gives a heavy frame time to finish.
+cat > /etc/tmpfiles.d/i915-preempt-timeout.conf <<'CONF'
+# Allow the i915 render engine up to 2s before forcing a GPU reset on preemption timeout (default 640ms).
+w /sys/class/drm/card*/engine/rcs0/preempt_timeout_ms - - - - 2000
+CONF
+systemd-tmpfiles --create i915-preempt-timeout.conf || true
+
 esp=/boot
+if [[ $boot == arch ]]; then
+echo "==> Backup of the boot partition (before touching anything on it)"
 install -d -m 0700 /var/backups/majula
 backup="/var/backups/majula/esp-$(date +%Y-%m-%d_%H-%M-%S).tar.gz"
 tar -C "$esp" -czf "$backup" .
 ls -1t /var/backups/majula/esp-*.tar.gz | tail -n +6 | xargs -r rm --   # keep the last 5
 echo "    $backup"
+fi
 
 echo "==> Dark Souls II loading screen (Plymouth) and a silent boot"
 if ! command -v plymouth-set-default-theme >/dev/null; then
@@ -146,6 +169,7 @@ else
   install -d /etc/plymouth
   printf '[Daemon]\nTheme=majula-ds2\nShowDelay=0\n' > /etc/plymouth/plymouthd.conf
 
+  if [[ $boot == arch ]]; then
   # Plymouth starts right after udev in the initramfs.
   grep -Eq '^HOOKS=\(.*\bplymouth\b' /etc/mkinitcpio.conf ||
     sed -i -E 's/^(HOOKS=\(.*\budev\b)/\1 plymouth/' /etc/mkinitcpio.conf
@@ -178,6 +202,7 @@ default_options=""
 fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"
 fallback_options="-S autodetect,plymouth --cmdline /etc/kernel/cmdline-fallback"
 CONF
+  fi
   # The loading screen stays at least ~10 s (time to read the item, like in the game), then
   # gets 0.7 s to fade to black before the desktop starts.
   install -d /usr/local/lib/majula
@@ -220,8 +245,15 @@ CONF
   systemctl daemon-reload
   systemctl enable majula-hold-shutdown-screen.service 2>/dev/null
 
-  mkinitcpio -P
+  case $boot in
+    arch) mkinitcpio -P ;;
+    cachyos) bash "$here/cachyos-boot.sh" ;;
+    *) echo "    this boot setup is not known here: add \"quiet splash\" to the kernel options and"
+       echo "    plymouth and kms to HOOKS in /etc/mkinitcpio.conf by hand" ;;
+  esac
 fi
+
+if [[ $boot == arch ]]; then   # CachyOS' own tools look after Limine there
 
 echo "==> Limine: no menu (hold a key while booting to see it), Windows entry when installed"
 # The config next to Limine's fallback path is the main one; the copy in \EFI\limine (see below)
@@ -297,25 +329,6 @@ order=$(efibootmgr | sed -n 's/^BootOrder: //p')
 efibootmgr --bootorder "$(echo "$entry,${order}" | tr ',' '\n' | awk 'NF && !seen[$0]++' | paste -sd,)" >/dev/null
 echo "    firmware entry Boot$entry (Majula (Limine)) is first"
 
-echo "==> Travel to Windows from the bonfire"
-if [[ -n $windows_efi ]]; then
-  cat > /usr/local/bin/reboot-to-windows <<'SH'
-#!/bin/sh
-# Boots Windows once on the next restart, then restarts (used by the bonfire menu).
-set -e
-num=$(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\} Windows Boot Manager.*/\1/p' | head -n1)
-[ -n "$num" ] || { echo "No Windows Boot Manager entry in the firmware" >&2; exit 1; }
-efibootmgr --bootnext "$num" >/dev/null
-exec systemctl reboot
-SH
-  chmod 0755 /usr/local/bin/reboot-to-windows
-  printf '%s ALL=(root) NOPASSWD: /usr/local/bin/reboot-to-windows\n' "$user" > /etc/sudoers.d/50-majula-windows
-  chmod 0440 /etc/sudoers.d/50-majula-windows
-  visudo -cf /etc/sudoers.d/50-majula-windows >/dev/null
-  echo "    Windows found: \"Drangleic (Windows)\" in Travel and \"Reboot into Windows\" in Burn"
-else
-  rm -f /usr/local/bin/reboot-to-windows /etc/sudoers.d/50-majula-windows
-  echo "    Windows is not installed yet; run this again after installing it"
 fi
 
 echo

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Opens a backup made by migrate/backup on the new system. Run it from the backup's own folder:
+#   bash restore            everything, into your home folder
+#   bash restore --list     only show what is inside
+# Files with the same name are replaced. Then: cd ~/Projects/majula-dotfiles && ./bootstrap.sh
+set -euo pipefail
+
+from="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+[[ $EUID -ne 0 ]] || { echo "Run it as your own user, without sudo." >&2; exit 1; }
+[[ -e $from/data.tar.zst.gpg.aa ]] || { echo "No backup next to this script." >&2; exit 1; }
+for tool in gpg zstd tar; do
+  command -v $tool >/dev/null || { echo "Install $tool first: sudo pacman -S gnupg zstd tar" >&2; exit 1; }
+done
+
+work=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}" majula-restore.XXXX)
+trap 'gpgconf --homedir "$work/gpg" --kill all 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir -m 700 "$work/gpg"
+gpg_opts=(--homedir "$work/gpg" --quiet)
+if [[ -n ${MAJULA_PASSPHRASE_FILE:-} ]]; then   # for tests
+  gpg_opts+=(--batch --pinentry-mode loopback --passphrase-file "$MAJULA_PASSPHRASE_FILE")
+else
+  GPG_TTY=$(tty); export GPG_TTY
+fi
+open() { cat "$from"/data.tar.zst.gpg.* | gpg "${gpg_opts[@]}" --decrypt | zstd -dc; }
+
+if [[ ${1:-} == --list ]]; then
+  open | tar -tvf -
+  exit 0
+fi
+
+echo "==> Checking the copy"
+(cd "$from" && sha256sum --quiet -c SHA256SUMS)
+
+echo "==> Into $HOME"
+open | tar -C "$HOME" -xpf -
+info=$HOME/majula-migrate
+chmod 700 "$HOME/.ssh" 2>/dev/null || true
+
+old=$(cat "$info/home")
+if [[ $old != "$HOME" ]]; then
+  echo "!! The old home was $old and this one is $HOME: Claude's conversations are filed by folder,"
+  echo "!! so they only show up with the same user name."
+fi
+
+# The rest of the root files (Bluetooth, ZeroTier, firewall) waits for bootstrap.sh, which installs
+# the programs they belong to.
+if [[ -f $info/root.tar ]]; then
+  chmod 600 "$info/root.tar"
+  if [[ -z ${MAJULA_SKIP_ROOT:-} ]] && sudo test -d /etc/NetworkManager/system-connections; then
+    echo "==> Wi-Fi networks (needs root)"
+    sudo tar -C / -xpf "$info/root.tar" --numeric-owner etc/NetworkManager/system-connections
+    sudo systemctl try-restart NetworkManager || true
+  fi
+fi
+
+echo
+echo "Done. Next: cd ~/Projects/majula-dotfiles && ./bootstrap.sh"
+echo "~/majula-migrate keeps the old system's package and service lists, and the Wi-Fi passwords"
+echo "in root.tar: delete the folder when everything works."
